@@ -2,24 +2,25 @@ import os
 import fitz  # PyMuPDF
 import faiss
 import numpy as np
-import requests
 import streamlit as st
-from dotenv import load_dotenv
 from sentence_transformers import SentenceTransformer
-
-# -------------------------------
-# Load API Token
-# -------------------------------
-load_dotenv()
-HF_TOKEN = os.getenv("HF_TOKEN")
-API_URL = "https://api-inference.huggingface.co/models/EleutherAI/gpt-neo-125M"
-headers = {"Authorization": f"Bearer {HF_TOKEN}"}
+from transformers import AutoTokenizer, AutoModelForCausalLM
 
 # -------------------------------
 # Embedding Model
 # -------------------------------
 embedder = SentenceTransformer("sentence-transformers/all-MiniLM-L6-v2", device="cpu")
 
+# -------------------------------
+# Load Granite Model
+# -------------------------------
+@st.cache_resource
+def load_granite_model():
+    tokenizer = AutoTokenizer.from_pretrained("ibm-granite/granite-3.3-2b-instruct")
+    model = AutoModelForCausalLM.from_pretrained("ibm-granite/granite-3.3-2b-instruct")
+    return tokenizer, model
+
+tokenizer, model = load_granite_model()
 
 # -------------------------------
 # Extract Text from PDF
@@ -51,12 +52,22 @@ def search_chunks(query, index, text_chunks, embeddings, top_k=3):
     return results
 
 # -------------------------------
-# Generate Answer (Hugging Face API)
+# Generate Answer (Granite Model)
 # -------------------------------
-def query_hf_model(prompt):
-    payload = {"inputs": prompt, "parameters": {"max_new_tokens": 200}}
-    response = requests.post(API_URL, headers=headers, json=payload)
-    return response.json()[0]["generated_text"]
+def query_granite_model(prompt):
+    messages = [
+        {"role": "user", "content": prompt},
+    ]
+    inputs = tokenizer.apply_chat_template(
+        messages,
+        add_generation_prompt=True,
+        tokenize=True,
+        return_dict=True,
+        return_tensors="pt",
+    ).to(model.device)
+
+    outputs = model.generate(**inputs, max_new_tokens=200)
+    return tokenizer.decode(outputs[0][inputs["input_ids"].shape[-1]:], skip_special_tokens=True)
 
 # -------------------------------
 # Streamlit UI
@@ -89,7 +100,9 @@ if uploaded_files:
 
             # Generate answer
             prompt = f"Context: {context}\n\nQuestion: {user_query}\nAnswer:"
-            answer = query_hf_model(prompt)
+            answer = query_granite_model(prompt)
 
             st.subheader("Answer")
             st.write(answer)
+
+
